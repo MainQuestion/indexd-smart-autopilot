@@ -72,26 +72,28 @@ The seven-group model and full portfolio management remain architectural goals. 
 
 ## Current version
 
-- Release: **v0.4.1-rc.1**
-- Build version: `v0.4.1-rc.1` (commit `0c5dd34c`)
+- Release: **v0.4.2-rc.1**
+- Build version: `v0.4.2-rc.1` (commit `77de646a`)
 - Base: `indexd v0.6.5`
-- Fork migrations: up to **#25** (upstream schema: `32`, was `28`)
-- Web UI: `feat/indexd-ui-econ-e` (commit `faad444a`)
-- Companion products: **s3d v0.3.2-rc.1** (transfer summaries), **hostd-extended v0.2.0-alpha.1** (receives signals)
-- Previous release: v0.4.0-rc.1
+- Fork migrations: up to **#27** (upstream schema: `32`)
+- Web UI: `feat/indexd-ui-econ-e` (commit `694c4374`)
+- Companion products: **s3d v0.3.3-rc.1** (host speed measured by busy time, `original` and `smart` modes), **hostd-extended v0.2.0-alpha.1** (receives signals)
+- Previous release: v0.4.1-rc.1
 
 This is an independent fork, not an official Sia Foundation release.
 
-## What's new in v0.4.1-rc.1
+## What's new in v0.4.2-rc.1
 
-- **Merge with upstream `v0.6.5`** (v0.6.2–v0.6.5): fixes for funding application accounts on hosts, shared spaces and quotas, contract checks. **With the same `fund_target_bytes` setting the funding target is now twice as large** (every host in the pool holds twice as many funds; nothing extra is taken from the wallet); to get the previous size, halve `fund_target_bytes`.
-- **Database migrations: upstream schema 28 → 32.** Rolling back to the previous exe is possible only by restoring a dump.
-- **Economics E.** The storage price is corrected by the collateral multiple, and the scale is anchored to the 10th percentile of the cost in the pool (see G4 below).
-- **New contract replacement rule** (the worst contract by Economics, see "Portfolio plan and execution").
-- **Candidate pause after a failed contract formation** and a common candidate selection using the same conditions as execution.
-- **Host card fix:** "Max Collateral" showed the collateral price instead of the per-contract collateral limit (always `$0.00`); it now shows `settings.maxCollateral`, and the collateral price has its own "Collateral" row.
+- **Host speed is computed as throughput over the host's busy time (session).** The former "speed of a single request" (stream) is removed from the calculation, the API and the UI. A host without enough samples (fewer than 20) is "not measured" and gets a neutral score; the last measured value is kept for 30 days and marked `(stale)`. Measuring needs **s3d v0.3.3-rc.1**. Performance (G2) and Smart Overall shift, the order of hosts may change.
+- **Slab migration samples count towards the host speed.**
+- **New slab migration off hosts that are being phased out of the pool:** the read layer `migrationReadLayer` and the write layer `migrationWriteLayer` (the `groups` mode: per-host queues and two worker groups). On the author's stand about 170 slabs/min against 26–94 with the previous scheme. **By default it is now `active` and `groups`** (they act only in `Smart Active`, see "Slab migration").
+- **The GeoLite2-City geolocation database now updates itself** (the MaxMind license requires this). If the database is older than 30 days and could not be updated, geolocation is switched off while indexd keeps working. **For now you need your own free MaxMind key**; the address of the link service will be announced after MaxMind's answer. See "GeoIP database" and "How to update".
+- **Client side (`client/v2`, used by s3d):** a write planner with helpers for slow hosts (the `auto` mode), reads by Autopilot Mode, write speed metrics.
+- **Defaults of new installations:** a database created by this version starts with the recommended settings of the Scoring and Configuration windows (existing databases do not change).
+- **Interface:** fixed the host panel freeze after a page reload, a red count of active alerts on the Alerts icon, hosts with an unknown location are not drawn on the maps.
+- **Database migrations:** fork migrations No. 26 and No. 27 (the upstream schema is unchanged, `32`). Rolling back to the previous exe is possible only by restoring a dump.
 
-Details, the list of files with hashes and the update procedure: the release notes [Release indexD Smart Autopilot v0.4.1-rc.1](https://github.com/MainQuestion/indexd-smart-autopilot/releases/tag/v0.4.1-rc.1).
+Details, the list of files with hashes and the update procedure: the release notes [Release indexD Smart Autopilot v0.4.2-rc.1](https://github.com/MainQuestion/indexd-smart-autopilot/releases/tag/v0.4.2-rc.1).
 
 ## Implemented in this release candidate
 
@@ -99,7 +101,7 @@ Details, the list of files with hashes and the update procedure: the release not
 
 One switch controls the whole Smart layer.
 
-- `Original`: standard indexd behavior. The default.
+- `Original`: standard indexd behavior. The default (in a database created by earlier versions); a new installation defaults to `Smart Active` (see "Defaults of new installations").
 - `Smart Shadow`: Original keeps working; Smart Autopilot only computes decisions and writes them to `smart-autopilot.log`.
 - `Smart Active`: Smart Autopilot manages the contract portfolio and places new uploads by Smart Overall.
 
@@ -176,10 +178,11 @@ Scores are computed for the *evaluation set*: pool hosts that pass the price and
 
 #### Performance (G2)
 
-- Real upload and download measurements from s3d.
-- A 10-day observation window; if a host has no samples in the window, its last score is kept.
+- Real upload and download measurements from s3d. **Host speed is throughput over the host's busy time (session):** bytes divided by the total time during which the host was busy with transfers (overlapping transfers are counted once). The former "speed of a single request" (stream) is not used.
+- A 10-day observation window; a value needs **at least 20 samples** of the direction, otherwise the host is "not measured" (no speed, neutral G2). If there are fewer than 20 fresh samples, the last measured value (kept for 30 days) is shown and used with the `(stale)` mark.
+- The samples of the slab migration itself (indexd reads and writes) also count towards the speed.
 - Scored relative to the 95th percentile of the evaluation set.
-- Measurements arrive through `POST /hosts/speed`.
+- Measurements arrive through `POST /hosts/speed` (the `busyUs` field is sent by s3d v0.3.3-rc.1; samples of older s3d do not count towards the speed).
 - The Hosts page shows the score and the raw Mbit/s values.
 
 #### Resources (G3)
@@ -204,7 +207,7 @@ The host's storage price is **corrected by the collateral**: the collateral mult
 
 The cost scale is anchored to the **10th percentile** of the corrected total cost among pool hosts: a host whose price is not above this anchor gets 10. The calculation includes pool hosts and hosts that already have contracts.
 
-Defaults: **2 TB storage / 2 TB upload / 0.5 TB download per month, `k = 9`**. The upload cost includes temporary storage of the sectors for 3 days.
+Defaults: **2 TB storage / 2 TB upload / 0.5 TB download per month, `k = 9`**. The upload cost includes temporary storage of the sectors for 3 days. (A new installation has the profile set to recommended values, see "Defaults of new installations".)
 
 #### Risk (G5)
 
@@ -214,7 +217,7 @@ The default window is 14 days and can be configured on Scoring (`0` means 14, ma
 
 ### Smart Overall
 
-- A weighted sum of Performance, Resources, Economics and Risk (weights 25/25/25/25, total 100) and the replacement threshold (15 %, applies to Economics) are configured on the Scoring page.
+- A weighted sum of Performance, Resources, Economics and Risk (default weights 25/25/25/25, total 100; 35/20/25/20 on a new installation) and the replacement threshold (15 %, applies to Economics) are configured on the Scoring page.
 - A host with fewer than 10 speed samples gets a temporary Performance score for this calculation (the median of hosts that have contracts and enough samples).
 - `GET /hosts` returns `smartOverall` and `performanceImputed`; the Hosts table has a Smart Overall column.
 
@@ -242,6 +245,36 @@ This is not a contract pause but a temporary exclusion of a host from the candid
 - In `Smart Active`, new sectors and indexd migrator targets go to the hosts with the highest Smart Overall, strictly in that order (random on a tie); a failing host is skipped, a host without a score goes last. Reads are unchanged.
 - `GET /hosts` for applications contains `smartOverall` and `smartActive`; old clients ignore them.
 - In `Smart Shadow` the previous order applies and the Smart order is logged. `s3d` writes its own `smart-autopilot.log`.
+- Slab migration off hosts that are being phased out is described in the "Slab migration" section below.
+
+### Slab migration
+
+Slabs on hosts that are being phased out of the pool (blocklist, pause) are migrated by two layers. They act only in `Smart Active`; in `Original`, `Smart Shadow` and for remote workers the behavior is unchanged.
+
+- **`slabs.migrationReadLayer`** (`off`, `shadow`, `active`): in `active` the layer reads the shards of a slab from exactly K hosts (K = `minShards`) in the order of Smart Overall, **with no race timer** and no duplicate requests; a host is replaced only after an error or a timeout. In `shadow` the layer computes and logs what it would choose.
+- **`slabs.migrationWriteLayer`** (`off`, `shadow`, `active`, `groups`): in `groups` queues per host are built in advance for every batch of slabs (by Smart Overall), and workers are divided into two static groups of equal size; a group whose queue is empty takes slabs from the tail of the longest other queue, switches to the best free host or helps the other group. Circuit breaker: three write errors in a row, or a host that is not fit for writes, and the host is excluded from the batch. `active` (the former "host pair and shares" scheme) is kept for comparison and is not recommended.
+- **`slabs.migrationWorkers`**: the number of migration workers, `0` means the number of CPUs (write groups with `0`: 1, 2, 3, 4, 8 CPUs = 1+0, 1+1, 2+1, 2+2, 4+4 workers).
+- **By default `migrationReadLayer: active` and `migrationWriteLayer: groups`**, including for existing installations if these keys are not in `indexd.yml`. To keep the previous behavior, set `shadow` for both before updating.
+- Result on the author's stand (Intel i3-7100, 2 cores and 4 threads, 1 Gbit/s channel, 3-of-5 scheme): about 170 slabs/min against 26–94 with the previous scheme, read 35–39 MB/s, processor load 30–38 %.
+- Events are written to `smart-autopilot.log` (message `migration groups`).
+
+### GeoIP database
+
+indexd finds the location of hosts by the MaxMind GeoLite2-City database (`GeoLite2-City.mmdb` in the data directory). The MaxMind license requires using an updated version, so indexd watches the database age itself.
+
+- **The database age** is the date of its build. It is checked at start and every 6 hours. **From 25 days** (or if the file is missing) indexd downloads a new database: first through the link service (`geoip.ticketURL`), then with your own MaxMind key (`geoip.accountID`, `geoip.licenseKey`). The file is replaced on the fly, no restart is needed.
+- **From 30 days** (or without a database) geolocation is **switched off**: new hosts get no locations, the API does not show the countries and coordinates of hosts, and the minimum distance between hosts and the placement radius are **not applied** to any hosts (hosts are not excluded because of distance). A warning appears in Alerts. indexd **starts without a database too** and keeps working; after the database is updated everything returns without a restart. Locations already stored in the database are not deleted.
+- **Your own MaxMind database (free):** sign up at <https://www.maxmind.com/en/geolite2/signup>, take the Account ID from the account page and create a key in **Manage license keys → Generate new license key**. Put the values into `indexd.yml` (the `geoip` section), set them as the environment variables `INDEXD_GEOIP_ACCOUNT_ID` and `INDEXD_GEOIP_LICENSE_KEY`, or go through the GeoIP step of the `indexd config` wizard (the key is entered hidden and does not get into the log).
+- **The link service (planned).** The service address is not published yet: we are waiting for MaxMind's answer and will announce the address separately; you will need to put it into `geoip.ticketURL`, no rebuild is needed. About every 25 days and on the first start indexd sends a signed request (the product, the version, the database date, the time, a public key and a signature; the key is derived from the wallet key by a one-way function and is not tied to money), the service answers with a **temporary MaxMind link** (valid for one hour), and indexd downloads the database directly from MaxMind. The service stores only hashes of the key and of the address (as a rule up to a day), and one link is issued per key per 20 hours. Order of sources: the service, then your own key.
+- At start the required MaxMind attribution is written to the log. Details and examples: the release notes.
+
+### Defaults of new installations
+
+A database created by this version gets the recommended settings of the Scoring and Configuration windows once, right after creation. Existing databases do not change.
+
+- Smart in `Active` mode, signals to hosts on (the work share report off), contracts on (period 2 weeks, renew window 1 week, 10 contracts), 3-of-5 redundancy (`minShards=3`, `totalShards=5`), Smart Overall weights 35/20/25/20, replacement threshold 15 %.
+- Placement: price tolerance 95 %, radius 2000 km in `prefer` mode; **the reference point (IP or coordinates) is not set**, and until it is set the Configuration form cannot be saved (set an IP or coordinates, or a radius of 0).
+- K, N and H are independent: `minShards`, `totalShards` and the number of contracts are set separately.
 
 ### Host spending accounting
 
@@ -257,10 +290,12 @@ The host's Storage, Ingress, Egress and Collateral prices from successful scans,
 
 - **Hosts.** One view switch `Candidates | Usable + contracts | All`; by default hosts with a contract or on a Smart pause are shown even if they are not usable.
 - **Hosts.** Usable shows a single check mark (failed checks in the tooltip); price icons turn yellow when the price is within the limit but above the contract formation limit; a sortable **Accepted** column shows hosts with an active good contract, and next to the check mark a yellow envelope marks hosts that accept signals.
-- **Hosts.** A **View** menu, collapsible Performance, Economics, Resources and Risk groups (short labels Perf, Econ, Reso, Risk), sorting by scores and parameters; column widths follow the content, and the page renders noticeably faster.
+- **Hosts.** A **View** menu, collapsible Performance, Economics, Resources and Risk groups (short labels Perf, Econ, Reso, Risk), sorting by scores and parameters; column widths follow the content, and the page renders noticeably faster. The Upload and Download columns show the session speed, a stale value is marked `(stale)`. Hosts with an unknown location (geolocation is off) are not drawn as dots on the maps, and the Location column shows "-".
 - **Host card.** In the "Pricing & Limits" section **Max Collateral** shows the host's collateral limit per contract (indexd fits the contract size to it), and the **Collateral** row shows the collateral price per TB per month.
 - **Contracts.** The columns **My Data**, **Σ spent**, **Σ storage**, **Σ ingress**, **Σ egress** and **Σ collateral**; a View menu; a panel with the data on the host, spending by category and source, transfers, scores and the pause reason; the contract of a paused host shows **Pause**.
 - **Scoring.** The **Signals to hosts** block with the **Send signals automatically** switch.
+- **Alerts.** The Alerts icon in the sidebar shows a red count of active alerts.
+- **Host panel.** Fixed the freeze after a page reload: a click on another host used to change the address only after ~5 minutes (the cause is in Next.js, worked around in `useParamStr`).
 - Muted labels and the world map are brighter, and log lines that used to repeat every two minutes are written only when the state changes.
 
 ### Placement policies
@@ -270,6 +305,7 @@ The host's Storage, Ingress, Egress and Collateral prices from successful scans,
 - A placement radius relative to a reference point: an IP address or coordinates.
 - The `prefer` mode first selects candidates inside the radius, then the nearest outside it.
 - The `strict` mode allows only candidates inside the radius.
+- Distance and radius need host geolocation: if the GeoIP database is older than 30 days, they are not applied (see "GeoIP database").
 
 ### Allowlist and blocking
 
@@ -297,12 +333,23 @@ The host's Storage, Ingress, Egress and Collateral prices from successful scans,
 - Client transfer limits set through quotas and accounts are passed through `GET /account`; a compatible client, in particular `s3d Smart Autopilot`, must honor them.
 - The build version is shown in the logs, `indexd version`, `GET /api/state` and the web interface.
 
+## How to update (short)
+
+The detailed procedure is in the release notes. The main points:
+
+1. Stop uploads, dump the database (`pg_dump`), save `indexd.exe`, `indexd.yml` and the data directory (do not copy the `consensus.db*` files), then replace `indexd.exe`.
+2. **Update s3d to v0.3.3-rc.1**: otherwise host speed will not be measured by the new scheme.
+3. **Slab migration is on by default** (in `Smart Active`); to keep the previous behavior, set `migrationReadLayer: shadow` and `migrationWriteLayer: shadow` before updating.
+4. **Geolocation database.** The database that came from `sia.tech` (the build of 19.09.2025) is older than 30 days: after start geolocation is off until you set a MaxMind key (see "GeoIP database") or put a fresh `GeoLite2-City.mmdb` into the data directory.
+
 ## Known limitations
 
 - The work share report and the host messages are designed for small pools; on a pool of a few hosts the results are noisy.
 - The admin API listens on all addresses by default. Set a strong administrator password and restrict access with a firewall.
 - Any funding RPC error (for example, a hostd restart) puts the host on an account funding pause (not a contract pause) of **up to 2 hours**; do not restart hostd or indexd during a large upload. The upstream funding metrics consider accounts "ready" once funded on 30 hosts and are not suitable as an "account is empty" alert for a pool of 5 hosts.
-- The database schema changed (28 → 32): take a dump before updating; rollback only by restoring the dump.
+- The database schema changed (28 → 32 in v0.4.1-rc.1, fork migrations #26 and #27 in v0.4.2-rc.1): take a dump before updating; rollback only by restoring the dump.
+- **Host geolocation is off until there is a fresh GeoIP database.** The link service is not published yet: until it appears you need your own free MaxMind key.
+- On a new installation the Configuration form cannot be saved until a placement reference point (an IP or coordinates) is set, or the radius is 0.
 - The Blockchain node page does not show connected peers, as in the official indexd (there is no endpoint that lists peers).
 
 ## Further development
